@@ -924,6 +924,7 @@ export class HermesTuiSession implements AgentSession {
   // ------------------------------------------------------------ from Hermes
 
   private onEvent(type: string, payload: Json): void {
+    if (this.awaiting) this.touchDeliveryGuard();
     if (type.startsWith('subagent.')) {
       // Not part of the turn: a subagent can outlive it (asynchronous delegation). Any word from a
       // subagent of the awaiting run (its thinking and progress too) is a sign it still works.
@@ -1117,7 +1118,6 @@ export class HermesTuiSession implements AgentSession {
       // Hermes's poller starts delivery turns, but also `/loop`, heartbeat and kanban turns, and
       // `message.start` says which by nothing. Hold the turn; when it ends, ask Hermes.
       this.agentTurn = 'pending';
-      this.clearDeliveryGuard();
     }
   }
 
@@ -1376,13 +1376,21 @@ export class HermesTuiSession implements AgentSession {
    * event-driven; a ceiling for work that stopped without a word.
    */
   private armDeliveryGuard(): void {
-    if (this.deliveryGuard || !this.turn || !this.awaiting || this.agentTurn !== 'none') return;
+    // One ceiling for the whole wait, through Hermes's own turns too (Codex review,
+    // 2026-11-28: a turn that started and never ended used to clear it, and the engine's timeout
+    // is paused while the run waits, so the run could hang). Every frame from Hermes restarts it.
+    if (this.deliveryGuard || !this.turn || !this.awaiting) return;
     this.deliveryGuard = setTimeout(() => {
       this.deliveryGuard = null;
-      if (!this.turn || !this.awaiting || this.agentTurn !== 'none') return;
+      if (!this.turn || !this.awaiting) return;
+      const stalledTurn = this.agentTurn !== 'none';
       this.releaseWords('progress');
       const owed = [...this.background.values()].filter((e) => e.confirmed && !e.delivered);
-      if (this.lastJoined && owed.every((e) => e.deliveries > 0 && e.running.size === 0)) {
+      if (
+        !stalledTurn &&
+        this.lastJoined &&
+        owed.every((e) => e.deliveries > 0 && e.running.size === 0)
+      ) {
         // Each owed delegation has had a delivery and nothing of it runs: what was still
         // expected was a failure notice Hermes did not send. The last delivery was the answer.
         for (const e of owed) e.delivered = true;
@@ -1396,8 +1404,9 @@ export class HermesTuiSession implements AgentSession {
       }
       this.queue.push({
         type: 'run.failed',
-        error:
-          this.backgroundSubagents().length > 0
+        error: stalledTurn
+          ? 'a turn Hermes started while the run waited stopped without finishing'
+          : this.backgroundSubagents().length > 0
             ? 'background subagents stopped reporting before they delivered a result'
             : 'Hermes ended the turn with background work still owed and never delivered its result',
       });
@@ -1423,7 +1432,8 @@ export class HermesTuiSession implements AgentSession {
    * the engine pauses its silence timeout for it, and this adapter's own ceiling bounds it.
    */
   get awaitingBackground(): boolean {
-    return this.turn !== null && this.awaiting && this.agentTurn !== 'joined';
+    // While the run awaits, the adapter's own ceiling bounds it in every state (see the guard).
+    return this.turn !== null && this.awaiting;
   }
 
   /**

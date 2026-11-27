@@ -1750,4 +1750,63 @@ describe('Hermes over the TUI gateway: background delegation and turns Hermes st
       expect(text(events)).toContain('NEW RESULT');
     });
   });
+
+  it('a turn Hermes starts while the run waits and never finishes fails the run (Codex review, 2026-11-28)', async () => {
+    HermesTuiSession.deliveryCeilingMs = 80;
+    const { gateway, emit } = scripted();
+    const session = await HermesTuiSession.open(channelOver(gateway), null);
+    const run = reader(session);
+    void session.send({ text: 'go' });
+    await tick();
+    emit(...dispatch('deleg_1'), subStart('sa', 'deleg_1'));
+    emit(...interim({ model: 'm', input: 10, output: 1 }));
+    emit(subEnd('sa', 'deleg_1'));
+    // The delivery turn starts, says a word, and then nothing more ever comes.
+    emit({ type: 'message.start' }, { type: 'message.delta', payload: { text: 'half an ans' } });
+    const events = await run.ended;
+    expect(events.at(-1)).toMatchObject({ type: 'run.failed' });
+    expect((events.at(-1) as { error: string }).error).toMatch(/stopped without finishing/);
+    expect(text(events)).not.toContain('half an ans');
+  });
+
+  it('two hub conversations on one Hermes process keep their delegations, answers and usage apart', async () => {
+    let n = 0;
+    const gateway = fakeGateway((method) => {
+      if (method === 'session.create') {
+        n += 1;
+        return { session_id: `s${n}`, stored_session_id: `st${n}` };
+      }
+      if (method === 'prompt.submit') return { status: 'streaming' };
+      return {};
+    });
+    const channel = channelOver(gateway);
+    const one = await HermesTuiSession.open(channel, null);
+    const two = await HermesTuiSession.open(channel, null);
+    const runOne = reader(one);
+    const runTwo = reader(two);
+    void one.send({ text: 'one' });
+    void two.send({ text: 'two' });
+    await tick();
+    const on = (sid: string, ...events: Ev[]) => {
+      for (const e of events) gateway.api.event(sid, e.type, e.payload ?? {});
+    };
+    // Interleaved: both delegate, deliveries come back in the opposite order.
+    on('s1', ...dispatch('deleg_one'), subStart('a', 'deleg_one'));
+    on('s2', ...dispatch('deleg_two'), subStart('b', 'deleg_two'));
+    on('s1', ...interim({ model: 'm', input: 100, output: 1 }));
+    on('s2', ...interim({ model: 'm', input: 200, output: 2 }));
+    on('s2', subEnd('b', 'deleg_two'));
+    on('s2', ...delivery('ANSWER TWO', { model: 'm', input: 300, output: 3 }));
+    on('s1', subEnd('a', 'deleg_one'));
+    on('s1', ...delivery('ANSWER ONE', { model: 'm', input: 150, output: 4 }));
+    const [e1, e2] = await Promise.all([runOne.ended, runTwo.ended]);
+    expect(text(e1)).toBe('ANSWER ONE');
+    expect(text(e2)).toBe('ANSWER TWO');
+    expect(e1.find((e) => e.type === 'usage' && e.modelLabel === 'm')).toMatchObject({
+      inputTokens: 150,
+    });
+    expect(e2.find((e) => e.type === 'usage' && e.modelLabel === 'm')).toMatchObject({
+      inputTokens: 300,
+    });
+  });
 });
