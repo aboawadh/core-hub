@@ -32,6 +32,7 @@ import {
 import path from 'node:path';
 import { HubError, agentUnavailable } from '../../lib/errors.js';
 import type { AdapterSet } from './adapters/index.js';
+import { SUBAGENT_USAGE_SUFFIX } from './adapters/hermes-tui.js';
 import {
   OneshotUnavailable,
   type AgentEvent,
@@ -108,6 +109,12 @@ interface LiveRun {
   questions: Set<string>;
   /** Tools in flight, by id, so an end can be matched to what started. */
   tools: Map<string, { name: string; input: unknown }>;
+  /**
+   * The turn runs on the hub's own models (ADR 0029): the model gateway reports every call it
+   * serves — a subagent's too — to this run, so the agent's own subagent rollup would count them
+   * twice and is left out.
+   */
+  viaGateway?: boolean;
   /** Where files for the person go this turn (`sessions`' output folder), if anywhere. */
   outputDir: string | null;
   /** The copies `handOver` made into `outputDir` this turn, settled as the turn ends. */
@@ -200,6 +207,7 @@ export class AgentRunner implements AgentRunnerPort {
     // choice, and hands back each call's usage for the run's ledger.
     const fallbacks = service.fallbacksFor(request.workspace, selection);
     if (live.gateway && selection.providerId && selection.model) {
+      run.viaGateway = true;
       const workspace = request.workspace;
       live.gateway.setTurn({
         runId: run.runId,
@@ -568,6 +576,12 @@ export class AgentRunner implements AgentRunnerPort {
     return service.loadAgent(agentId);
   }
 
+  /** Whether the run is waiting only on background work its agent started (see the port). */
+  awaitingBackground(runId: string): boolean {
+    const run = this.runs.get(runId);
+    return !!run && !run.ended && run.live.session.awaitingBackground === true;
+  }
+
   stream(runId: string): AsyncIterable<RunnerEvent> {
     const run = this.runs.get(runId);
     const next = (): Promise<IteratorResult<RunnerEvent>> => {
@@ -794,6 +808,13 @@ export class AgentRunner implements AgentRunnerPort {
   }
 
   private translate(run: LiveRun, event: AgentEvent): RunnerEvent[] {
+    if (
+      event.type === 'usage' &&
+      run.viaGateway &&
+      event.modelLabel?.endsWith(SUBAGENT_USAGE_SUFFIX) === true
+    ) {
+      return [];
+    }
     if (event.type === 'file.produced') {
       const copied = handOver(event.path, run.outputDir);
       if (copied.ok) {
