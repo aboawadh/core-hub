@@ -1454,9 +1454,9 @@ describe('Hermes over the TUI gateway: background delegation and turns Hermes st
     await tick();
     await tick();
     expect(next.isDone()).toBe(false);
-    emit(...delivery('## حملة PọONE', { model: 'm', input: 52000, output: 1800 }));
+    emit(...delivery('## خطة الحملة', { model: 'm', input: 52000, output: 1800 }));
     const events = await next.ended;
-    expect(text(events)).toBe('## حملة PọONE');
+    expect(text(events)).toBe('## خطة الحملة');
     // The orphan's tokens are not charged to this run.
     expect(events.find((e) => e.type === 'usage')).toMatchObject({
       inputTokens: 2000,

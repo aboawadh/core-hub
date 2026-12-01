@@ -31,6 +31,9 @@ type Msg = { role: string; content: unknown };
  * interim note). Child: "ready". The turn Hermes starts with the `[ASYNC DELEGATION …]` result:
  * the final answer. A later question: its own answer.
  */
+/** How long the scripted model takes; zero unless a test wants Hermes visibly busy. */
+const delays = { child: 0, answer: 0 };
+
 function scriptedModel(seen: string[]): http.Server {
   return http.createServer((req, res) => {
     let raw = '';
@@ -59,6 +62,12 @@ function scriptedModel(seen: string[]): http.Server {
       } else if (last?.role === 'user' && lastText.includes('second question')) {
         seen.push('second');
         content = 'SECOND ANSWER';
+      } else if (last?.role === 'user' && lastText.includes('fourth question')) {
+        seen.push('fourth');
+        content = 'FOURTH ANSWER';
+      } else if (last?.role === 'user' && lastText.includes('third question')) {
+        seen.push('third');
+        content = 'THIRD ANSWER';
       } else if (last?.role === 'tool') {
         seen.push('interim');
         content = 'INTERIM: working on it';
@@ -78,39 +87,45 @@ function scriptedModel(seen: string[]): http.Server {
       }
       const finish = toolCall ? 'tool_calls' : 'stop';
       const usage = { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020 };
-      if (body.stream) {
-        res.writeHead(200, { 'content-type': 'text/event-stream' });
-        const delta = toolCall
-          ? { role: 'assistant', tool_calls: [{ index: 0, ...toolCall }] }
-          : { role: 'assistant', content };
-        const chunk = (d: unknown, f: string | null, u?: unknown) =>
-          `data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: 'fake-1', choices: [{ index: 0, delta: d, finish_reason: f }], ...(u ? { usage: u } : {}) })}\n\n`;
-        res.write(chunk(delta, null));
-        res.write(chunk({}, finish, usage));
-        res.end('data: [DONE]\n\n');
-        return;
-      }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          id: 'x',
-          object: 'chat.completion',
-          created: 0,
-          model: 'fake-1',
-          choices: [
-            {
-              index: 0,
-              message: {
-                role: 'assistant',
-                content,
-                ...(toolCall ? { tool_calls: [toolCall] } : {}),
+      // A model takes time: the child works, and every answer is a moment in which Hermes is busy.
+      const kind = seen[seen.length - 1];
+      const waitMs = kind === 'child' ? delays.child : toolCall ? 0 : delays.answer;
+      setTimeout(() => respond(), waitMs);
+      function respond(): void {
+        if (body.stream) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          const delta = toolCall
+            ? { role: 'assistant', tool_calls: [{ index: 0, ...toolCall }] }
+            : { role: 'assistant', content };
+          const chunk = (d: unknown, f: string | null, u?: unknown) =>
+            `data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: 'fake-1', choices: [{ index: 0, delta: d, finish_reason: f }], ...(u ? { usage: u } : {}) })}\n\n`;
+          res.write(chunk(delta, null));
+          res.write(chunk({}, finish, usage));
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'x',
+            object: 'chat.completion',
+            created: 0,
+            model: 'fake-1',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content,
+                  ...(toolCall ? { tool_calls: [toolCall] } : {}),
+                },
+                finish_reason: finish,
               },
-              finish_reason: finish,
-            },
-          ],
-          usage,
-        }),
-      );
+            ],
+            usage,
+          }),
+        );
+      }
     });
   });
 }
@@ -244,5 +259,78 @@ describe.skipIf(!image)(
       expect(run2.events.at(-1)).toMatchObject({ type: 'run.completed' });
       await session.close();
     }, 600_000);
+
+    /**
+     * What the owner's hub did on 2026-12-01: a person kept writing while Hermes was still busy
+     * with the delegation it had started. Each message must be accepted and end with its own
+     * answer; before, the hub ended the first run early, answered the next message with the
+     * previous one's reply, and refused the ones that met a busy agent.
+     */
+    it.each([
+      ['while Hermes delivers the result', 0],
+      ['after Hermes delivered the result with nobody reading', 6_000],
+    ])(
+      'messages sent after a background delegation each get their own answer: %s',
+      async (_when, settleMs) => {
+        delays.child = 3_000;
+        delays.answer = 3_000;
+        const session = await HermesTuiSession.open(channel, null);
+
+        const ask = async (text: string) => {
+          session.discardStale?.();
+          const t0 = Date.now();
+          const reader = session.stream()[Symbol.asyncIterator]();
+          const events: AgentEvent[] = [];
+          const reading = (async () => {
+            for (;;) {
+              const next = await reader.next();
+              if (next.done) return 'ended' as const;
+              events.push(next.value);
+              if (next.value.type === 'run.completed' || next.value.type === 'run.failed') {
+                return 'done' as const;
+              }
+            }
+          })();
+          const refused = session.send({ text }).then(
+            () => new Promise<never>(() => {}),
+            (error: unknown) => (error as { code?: string }).code ?? String(error),
+          );
+          const outcome = await Promise.race([reading, refused]);
+          await reader.return?.();
+          return { text, outcome, said: words(events), ms: Date.now() - t0 };
+        };
+
+        const deliveries = seen.filter((kind) => kind === 'delivery').length;
+        const results = [await ask('please delegate this'), await ask('second question')];
+        // The child has finished and Hermes has begun the turn that delivers its result: the
+        // moment a person's next message met a busy agent.
+        for (let i = 0; i < 300; i += 1) {
+          if (seen.filter((kind) => kind === 'delivery').length > deliveries) break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        await new Promise((resolve) => setTimeout(resolve, settleMs));
+        results.push(await ask('third question'), await ask('fourth question'));
+        for (const r of results) {
+          console.log(
+            'BUSY %s -> %s in %d ms: %s',
+            r.text,
+            r.outcome,
+            r.ms,
+            JSON.stringify(r.said),
+          );
+        }
+        console.log('BUSY model calls:', seen.join(' '));
+        delays.child = 0;
+        delays.answer = 0;
+
+        expect(results.map((r) => r.outcome)).toEqual(['done', 'done', 'done', 'done']);
+        expect(results[0]!.said).toContain('FINAL: the child said ready');
+        expect(results[1]!.said).toBe('SECOND ANSWER');
+        expect(results[2]!.said).toBe('THIRD ANSWER');
+        expect(results[3]!.said).toBe('FOURTH ANSWER');
+        await session.close();
+      },
+      600_000,
+    );
   },
 );
