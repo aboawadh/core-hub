@@ -94,7 +94,18 @@ transparent pixels mark the area to change (Images-API models).
 ## Grading a photograph
 
 Color grading, relighting, a cinematic look, a lens look («تلوين»، «إضاءة سينمائية»، «عدسة») is
-one edit by the image model, on the original photo:
+one edit by the image model, on the original photo.
+
+**A complete prompt the person pasted is sent as it is.** When the message holds a ready prompt (a full
+instruction for the image, often copied from another app), give it to `image_generate` whole, word for word
+and in its own language: no rewriting, translating, shortening or added style text, even if it names a
+style. Add at most one line asking to keep faces, text and framing, and only when the prompt does not say so.
+Skip step 2, and deliver the image that comes back as it is: no other skill, script, second pass or
+delegation. If the conversation names a folder for files, put an unchanged copy there; a path written in
+the reply shows nothing. A pasted prompt is what the person wants for this photo, so it comes before general photo
+preferences.
+
+Otherwise:
 
 1. **Look at the photo first.** Note its light sources, main subject, dark areas, dominant colors and
    materials, and anyone or any text in it. If the person already accepted a look earlier in the
@@ -127,7 +138,7 @@ original pixels as a second step.
 1. Find the source image: a path the person gave, a file in the conversation's folder
    (`search_files target='files'`), or an attachment. If there are several, ask which.
 2. If the instruction is vague, look first with `vision_analyze` and restate what you will change.
-3. Write the instruction in English, naming what must stay the same ("keep the face, pose and
+3. Write the instruction in English (a complete prompt the person pasted is sent as it is), naming what must stay the same ("keep the face, pose and
    lighting unchanged") as well as what changes.
 4. Edit with `image_generate` (`image_url` = the absolute path, `prompt` = the instruction) when
    it offers `image_url`; otherwise run the script. For a background removal use the script's

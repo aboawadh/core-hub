@@ -79,8 +79,10 @@ PATCH = 32
 FIT_EDGE = 3072
 # Phones take 200-megapixel photos; Pillow refuses those by default.
 MAX_PIXELS = 260_000_000
+# The carrying model rewrites the prompt unless it is told not to; the agent's text is the prompt.
 CODEX_INSTRUCTIONS = (
-    "Fulfil the request by calling the image_generation tool exactly once. "
+    "Call the image_generation tool exactly once. Its prompt is the user's message, word for "
+    "word and in its own language: do not rewrite, translate, shorten, expand or add to it. "
     "Do not answer with text instead of an image."
 )
 # The backend's own sizes for gpt-image; a ratio is mapped onto the nearest.

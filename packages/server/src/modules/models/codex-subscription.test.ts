@@ -592,8 +592,12 @@ describe.skipIf(!PY)('image_api.py draws through the subscription (§84)', () =>
     );
     expect(edited.code).toBe(0);
     const editBody = JSON.parse(seen.find((entry) => entry.url === '/codex/responses')!.body) as {
+      instructions: string;
       input: { content: { type: string; image_url?: string }[] }[];
     };
+    // The prompt goes as written, and the carrying model is told not to rewrite it.
+    expect(editBody.input[0]!.content[0]).toEqual({ type: 'input_text', text: 'make it blue' });
+    expect(editBody.instructions).toContain('word for word');
     expect(editBody.input[0]!.content[1]).toMatchObject({ type: 'input_image' });
     expect(editBody.input[0]!.content[1]!.image_url).toMatch(/^data:image\/png;base64,/);
 
